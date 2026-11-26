@@ -204,8 +204,11 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 
   const DEFAULT_FALLBACK_IMG = OFFICIAL_IG_CATALOG[0].img;
 
-  function resolvePreviewUrl(path) {
-    if (!path || typeof path !== 'string') return '/assets/images/instagram/ig-post-1.jpg';
+  function resolvePreviewUrl(path, id, fallbackIdx = 1) {
+    if (!path || typeof path !== 'string') {
+      const cleanFallback = ((fallbackIdx - 1) % 16) + 1;
+      return '/assets/images/instagram/ig-post-' + cleanFallback + '.jpg';
+    }
 
     // If it's already a clean local instagram asset:
     if (path.includes('assets/images/instagram/ig-post-')) {
@@ -214,27 +217,48 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
       return path.startsWith('/') ? path : '/' + path;
     }
 
-    // If it's an expired Instagram / Meta CDN URL, map it to local authentic photo:
-    if (path.includes('cdninstagram.com') || path.includes('fbcdn.net')) {
-      const match = path.match(/ig-post-(\d+)/);
-      if (match) {
-        const num = ((parseInt(match[1], 10) - 1) % 16) + 1;
-        return '/assets/images/instagram/ig-post-' + num + '.jpg';
-      }
-      return '/assets/images/instagram/ig-post-1.jpg';
+    // Extract numerical index from path, id or fallbackIdx
+    let num = null;
+    const directMatch = path.match(/ig-post-(\d+)/);
+    if (directMatch) {
+      num = parseInt(directMatch[1], 10);
+    } else if (id && typeof id === 'string') {
+      const idMatch = id.match(/ig-(?:post|real)-(\d+)/) || id.match(/(\d+)/);
+      if (idMatch) num = parseInt(idMatch[1], 10);
     }
 
-    // If it's an old placeholder or assets/ path
-    if (path.includes('assets/images/') || path.includes('logo-emblem.png') || path.includes('images.unsplash.com')) {
-      const match = path.match(/ig-post-(\d+)/);
-      if (match) {
-        const num = ((parseInt(match[1], 10) - 1) % 16) + 1;
-        return '/assets/images/instagram/ig-post-' + num + '.jpg';
-      }
-      return '/assets/images/instagram/ig-post-1.jpg';
+    if (num && !isNaN(num) && num > 0) {
+      const cleanNum = ((num - 1) % 16) + 1;
+      return '/assets/images/instagram/ig-post-' + cleanNum + '.jpg';
     }
 
-    return path;
+    const cleanFallback = ((fallbackIdx - 1) % 16) + 1;
+    return '/assets/images/instagram/ig-post-' + cleanFallback + '.jpg';
+  }
+
+  // Get active catalog from localStorage, MB_INSTAGRAM_SOURCE or fallback
+  function getLiveCatalog() {
+    try {
+      if (window.MB_INSTAGRAM_SOURCE && typeof window.MB_INSTAGRAM_SOURCE.getStoredCatalog === 'function') {
+        const cat = window.MB_INSTAGRAM_SOURCE.getStoredCatalog();
+        if (Array.isArray(cat) && cat.length) return cat;
+      }
+      const raw = localStorage.getItem('mb_instagram_live_catalog');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+      }
+    } catch (e) {}
+    return OFFICIAL_IG_CATALOG;
+  }
+
+  function countAllPhotos(catalog) {
+    let count = 0;
+    if (!Array.isArray(catalog)) return 0;
+    catalog.forEach(p => {
+      count += 1 + (Array.isArray(p.carouselImages) ? p.carouselImages.length : 0);
+    });
+    return count;
   }
 
   async function renderSliderManager(container, sliderId = 'home') {
@@ -249,8 +273,8 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 
     // Auto-migrate any old assets/ or placeholder paths stored in posts to authentic @marshbarbary URLs
     let migrated = false;
-    posts = posts.map(p => {
-      const resolved = resolvePreviewUrl(p.img);
+    posts = posts.map((p, pIdx) => {
+      const resolved = resolvePreviewUrl(p.img, p.id, pIdx + 1);
       if (resolved !== p.img) {
         migrated = true;
         return { ...p, img: resolved };
@@ -440,11 +464,11 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
             <div class="admin-card slider-post-card" data-id="${post.id}" style="background: #FFF; border: 1px solid var(--mb-admin-border, #E5E5E5); border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; transition: transform 0.15s ease, box-shadow 0.15s ease;">
               <!-- Thumbnail & Status Header -->
               <div style="position: relative; aspect-ratio: 1 / 1; background: #F5EFEB; overflow: hidden;">
-                <img src="${resolvePreviewUrl(post.img)}" 
+                <img src="${resolvePreviewUrl(post.img, post.id, idx + 1)}" 
                      referrerpolicy="no-referrer"
                      alt="Slider card preview" 
                      style="width: 100%; height: 100%; object-fit: cover; opacity: ${post.active === false ? 0.35 : 1};"
-                     onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='/assets/images/instagram/ig-post-1.jpg';}" />
+                     onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='/assets/images/instagram/ig-post-${((idx)%16)+1}.jpg';}" />
                 
                 <div style="position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.7); color: #FFF; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; backdrop-filter: blur(2px);">
                   #${idx + 1}
@@ -697,7 +721,7 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
         return `
           <div class="ig-catalog-card" data-catalog-id="${item.id}" data-img-url="${item.img}" data-post-url="${item.url}" data-caption="${(item.caption || '').replace(/"/g, '&quot;')}" data-likes="${item.likes}" style="border: 1px solid ${isAlreadyAdded ? '#10B981' : '#E5E5E5'};">
             <div class="ig-card-media-wrap">
-              <img src="${item.img}" referrerpolicy="no-referrer" alt="" loading="lazy" onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='/assets/images/instagram/ig-post-1.jpg';}" />
+              <img src="${resolvePreviewUrl(item.img, item.id, idx + 1)}" referrerpolicy="no-referrer" alt="" loading="lazy" onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='/assets/images/instagram/ig-post-${((idx)%16)+1}.jpg';}" />
               
               <!-- Checkbox + Item Number -->
               <div style="position: absolute; top: 8px; left: 8px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.75); padding: 3px 8px; border-radius: 4px; backdrop-filter: blur(4px);">
