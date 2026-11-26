@@ -8,8 +8,9 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS.returns = {
   title: 'Returns & Exchanges',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
+    const isCurrent = params.isCurrent || (() => true);
 
     const urlParams = new URLSearchParams(window.location.hash.split('?')[1] || '');
     let activeStatus = urlParams.get('status') || 'all';
@@ -60,7 +61,9 @@ window.MB_ADMIN_VIEWS.returns = {
 
     async function loadReturns() {
       const list = await service.getReturns({ status: activeStatus });
-      const tbody = document.getElementById('returns-tbody');
+      if (!isCurrent()) return;
+      const tbody = container.querySelector('#returns-tbody');
+      if (!tbody) return;
 
       if (!list.length) {
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:32px; color:var(--mb-admin-muted);">No return requests matching this state.</td></tr>`;

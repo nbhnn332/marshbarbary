@@ -45,6 +45,9 @@ window.MB_ADMIN_ROUTER = (() => {
     { pattern: /^#\/audit-logs\/?$/, viewName: 'audit-logs', params: () => ({}) }
   ];
 
+  let activeRouteToken = 0;
+  let currentCleanup = null;
+
   async function resolveRoute() {
     // 1. Enforce authentication — unauthenticated users cannot access any admin routes
     if (!window.MB_ADMIN_AUTH || !window.MB_ADMIN_AUTH.isAuthenticated()) {
@@ -86,6 +89,8 @@ window.MB_ADMIN_ROUTER = (() => {
       'return-detail': 'returns',
       'coupons': 'coupons',
       'homepage': 'homepage',
+      'home-slider': 'homepage',
+      'about-slider': 'homepage',
       'instagram-feed': 'homepage',
       'admin-users': 'admin_users',
       'settings': 'settings',
@@ -129,6 +134,14 @@ window.MB_ADMIN_ROUTER = (() => {
       return;
     }
 
+    // Cancel any previous active view & clean up subscriptions/listeners before rendering next route
+    const routeToken = ++activeRouteToken;
+    if (typeof currentCleanup === 'function') {
+      try { currentCleanup(); } catch (e) {}
+      currentCleanup = null;
+    }
+    container.dataset.routeToken = String(routeToken);
+
     // Update document title
     document.title = `${view.title || 'Admin'} | MARSH BARBARY Atelier Admin`;
 
@@ -143,10 +156,27 @@ window.MB_ADMIN_ROUTER = (() => {
 
     // Show smooth view transition
     container.innerHTML = `<div style="padding: 40px; text-align: center; color: var(--mb-admin-muted);">Loading view...</div>`;
-    
+
+    const isCurrent = () => routeToken === activeRouteToken;
+
     try {
-      await view.render(container, params);
+      const viewResult = await view.render(container, { ...params, routeToken, isCurrent });
+      const cleanupFn = typeof viewResult === 'function' ? viewResult : viewResult?.cleanup;
+      if (!isCurrent()) {
+        // User navigated away while this view was resolving: run its cleanup and never touch DOM
+        if (typeof cleanupFn === 'function') {
+          try { cleanupFn(); } catch (e) {}
+        }
+        return;
+      }
+      if (typeof cleanupFn === 'function') {
+        currentCleanup = cleanupFn;
+      }
     } catch (err) {
+      if (!isCurrent()) {
+        // Ignore errors from stale, cancelled route renders
+        return;
+      }
       console.error(`[AdminRouter] Error rendering ${matched.viewName}:`, err);
       container.innerHTML = `
         <div class="admin-card" style="padding: 40px; text-align: center;">
@@ -169,6 +199,8 @@ window.MB_ADMIN_ROUTER = (() => {
 
   return {
     init,
-    resolveRoute
+    resolveRoute,
+    isRouteActive: (token) => token === activeRouteToken,
+    getActiveRouteToken: () => activeRouteToken
   };
 })();

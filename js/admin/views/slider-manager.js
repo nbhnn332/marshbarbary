@@ -261,13 +261,15 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
     return count;
   }
 
-  async function renderSliderManager(container, sliderId = 'home') {
+  async function renderSliderManager(container, sliderId = 'home', params = {}) {
+    const isCurrent = params.isCurrent || (() => true);
     const isHome = sliderId === 'home';
     const sliderName = isHome ? 'Homepage Slider' : 'About Page Slider';
     const pageUrl = isHome ? '../index.html#home-instagram-feed' : '../about.html#about-instagram-slider';
     const service = window.MB_ADMIN_SERVICE;
 
     let config = await service.getSliderConfig(sliderId);
+    if (!isCurrent()) return;
     let mode = config.mode || 'fixed';
     let posts = Array.isArray(config.posts) ? [...config.posts] : [];
 
@@ -289,6 +291,7 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
     let pickerTab = 'all';
 
     function renderView() {
+      if (!isCurrent()) return;
       const activeCount = posts.filter(p => p.active !== false).length;
       const currentCatalog = getLiveCatalog();
       const totalPhotosCount = countAllPhotos(currentCatalog);
@@ -470,7 +473,7 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
                      style="width: 100%; height: 100%; object-fit: cover; opacity: ${post.active === false ? 0.35 : 1};"
                      onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='/assets/images/instagram/ig-post-${((idx)%16)+1}.jpg';}" />
                 
-                <div style="position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.7); color: #FFF; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; backdrop-filter: blur(2px);">
+                <div style="position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.7); color: #FFF; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
                   #${idx + 1}
                 </div>
 
@@ -724,7 +727,7 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
               <img src="${resolvePreviewUrl(item.img, item.id, idx + 1)}" referrerpolicy="no-referrer" alt="" loading="lazy" onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='/assets/images/instagram/ig-post-${((idx)%16)+1}.jpg';}" />
               
               <!-- Checkbox + Item Number -->
-              <div style="position: absolute; top: 8px; left: 8px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.75); padding: 3px 8px; border-radius: 4px; backdrop-filter: blur(4px);">
+              <div style="position: absolute; top: 8px; left: 8px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.75); padding: 3px 8px; border-radius: 4px;">
                 <input type="checkbox" class="ig-picker-checkbox" data-catalog-id="${item.id}" style="cursor: pointer; width: 14px; height: 14px; accent-color: #B47154;" />
                 <span style="color: #FFF; font-size: 10px; font-weight: 700;">#${idx + 1}</span>
               </div>
@@ -1252,12 +1255,12 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
   // Register Admin Views for both sliders
   window.MB_ADMIN_VIEWS['home-slider'] = {
     title: 'Homepage Slider Management',
-    render: (container) => renderSliderManager(container, 'home')
+    render: (container, params = {}) => renderSliderManager(container, 'home', params)
   };
 
   window.MB_ADMIN_VIEWS['about-slider'] = {
     title: 'About Page Slider Management',
-    render: (container) => renderSliderManager(container, 'about')
+    render: (container, params = {}) => renderSliderManager(container, 'about', params)
   };
 
   // Keep 'instagram-feed' mapped to About Slider

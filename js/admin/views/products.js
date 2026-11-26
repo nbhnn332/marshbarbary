@@ -10,8 +10,8 @@ window.MB_ADMIN_VIEWS.products = {
 
   async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
-    const categories = await service.getCategories();
-    const FALLBACK_GARMENT_SVG = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjUwIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjI1MCIgZmlsbD0iI0Y0RUZFQSIvPjxwYXRoIGQ9Ik03MCAzMCBRMTAwIDUwIDEzMCAzMCBMMTYwIDcwIEwxNDAgODUgTDEzMCA3NSBMMTM1IDIyMCBMNjUgMjIwIEw3MCA3NSBMNjAgODUgTDQwIDcwIFoiIGZpbGw9IiNENUNCQzIiIHN0cm9rZT0iI0I0NzE1NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTAwIiB5PSIxNDUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjExIiBmaWxsPSIjOEM3QTZCIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LXdlaWdodD0iNjAwIj5BVEVMSUVSIFBJRUNFPC90ZXh0Pjwvc3ZnPg==";
+    const isCurrent = params.isCurrent || (() => true);
+    const FALLBACK_GARMENT_SVG = window.MB_FALLBACK_SVG || "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjUwIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjI1MCIgZmlsbD0iI0Y0RUZFQSIvPjxwYXRoIGQ9Ik03MCAzMCBRMTAwIDUwIDEzMCAzMCBMMTYwIDcwIEwxNDAgODUgTDEzMCA3NSBMMTM1IDIyMCBMNjUgMjIwIEw3MCA3NSBMNjAgODUgTDQwIDcwIFoiIGZpbGw9IiNENUNCQzIiIHN0cm9rZT0iI0I0NzE1NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTAwIiB5PSIxNDUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjExIiBmaWxsPSIjOEM3QTZCIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LXdlaWdodD0iNjAwIj5BVEVMSUVSIFBJRUNFPC90ZXh0Pjwvc3ZnPg==";
 
     // Query state
     const urlParams = new URLSearchParams(window.location.hash.split('?')[1] || '');
@@ -50,7 +50,6 @@ window.MB_ADMIN_VIEWS.products = {
           <div style="width: 170px;">
             <select id="prod-filter-cat" class="admin-select">
               <option value="all">All Categories</option>
-              ${categories.map(c => `<option value="${c.slug}" ${initialCategory === c.slug ? 'selected' : ''}>${c.name}</option>`).join('')}
             </select>
           </div>
 
@@ -92,14 +91,37 @@ window.MB_ADMIN_VIEWS.products = {
       </div>
     `;
 
-    async function loadTable() {
-      const search = document.getElementById('prod-filter-search')?.value || '';
-      const category = document.getElementById('prod-filter-cat')?.value || 'all';
-      const stockStatus = document.getElementById('prod-filter-stock')?.value || 'all';
+    let cachedProducts = [];
+    let searchTimer = null;
 
-      const items = await service.getProducts({ search, category, stockStatus });
-      const tbody = document.getElementById('products-table-body');
-      const emptyState = document.getElementById('products-empty-state');
+    function filterAndRender() {
+      if (!isCurrent()) return;
+      const tbody = container.querySelector('#products-table-body');
+      const emptyState = container.querySelector('#products-empty-state');
+      if (!tbody || !emptyState) return;
+
+      const search = (container.querySelector('#prod-filter-search')?.value || '').trim().toLowerCase();
+      const category = container.querySelector('#prod-filter-cat')?.value || 'all';
+      const stockStatus = container.querySelector('#prod-filter-stock')?.value || 'all';
+
+      let items = cachedProducts;
+      if (category && category !== 'all') {
+        items = items.filter(p => (p.category || '').toLowerCase() === category.toLowerCase());
+      }
+      if (search) {
+        items = items.filter(p =>
+          (p.name || '').toLowerCase().includes(search) ||
+          (p.sku || '').toLowerCase().includes(search) ||
+          (p.shortDescription && p.shortDescription.toLowerCase().includes(search))
+        );
+      }
+      if (stockStatus === 'low') {
+        items = items.filter(p => p.stock > 0 && p.stock <= (p.lowStockThreshold || 5));
+      } else if (stockStatus === 'out') {
+        items = items.filter(p => p.stock === 0);
+      } else if (stockStatus === 'in') {
+        items = items.filter(p => p.stock > (p.lowStockThreshold || 5));
+      }
 
       if (!items.length) {
         tbody.innerHTML = '';
@@ -111,7 +133,7 @@ window.MB_ADMIN_VIEWS.products = {
       tbody.innerHTML = items.map(p => `
         <tr>
           <td>
-            <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(p.image) : (p.image ? '../' + p.image : '')}" alt="${p.name || ''}" style="width: 44px; height: 56px; object-fit: cover; border-radius: 3px; border: 1px solid var(--mb-admin-border);" onerror="this.onerror=null; this.src='${FALLBACK_GARMENT_SVG}';">
+            <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(p.image) : (p.image ? '../' + p.image : '')}" alt="${p.name || ''}" loading="lazy" decoding="async" style="width: 44px; height: 56px; object-fit: cover; border-radius: 3px; border: 1px solid var(--mb-admin-border);" onerror="this.onerror=null; this.src='${FALLBACK_GARMENT_SVG}';">
           </td>
           <td>
             <a href="#/products/${p.id}/edit" style="font-weight: 500; color: var(--mb-admin-text); text-decoration: none; display: block;">
@@ -160,13 +182,14 @@ window.MB_ADMIN_VIEWS.products = {
       // Wire quick stock edits
       tbody.querySelectorAll('.btn-quick-stock').forEach(btn => {
         btn.addEventListener('click', (e) => {
-          const id = e.target.getAttribute('data-id');
-          const current = e.target.getAttribute('data-stock');
+          const btnEl = e.currentTarget;
+          const id = btnEl.getAttribute('data-id');
+          const current = btnEl.getAttribute('data-stock');
           const newStock = prompt(`Update total inventory stock for this item:`, current);
           if (newStock !== null && !isNaN(parseInt(newStock, 10))) {
             service.quickUpdateStock(id, parseInt(newStock, 10)).then(() => {
               window.MB_ADMIN_SHELL.showToast('Inventory stock updated successfully', 'success');
-              loadTable();
+              loadTable(true);
             });
           }
         });
@@ -187,7 +210,7 @@ window.MB_ADMIN_VIEWS.products = {
               try {
                 await service.deleteProduct(id);
                 window.MB_ADMIN_SHELL.showToast(`Deleted ${name}`, 'success');
-                await loadTable();
+                await loadTable(true);
               } catch (err) {
                 window.MB_ADMIN_SHELL.showToast(err.message || 'Error deleting product', 'error');
               }
@@ -197,11 +220,39 @@ window.MB_ADMIN_VIEWS.products = {
       });
     }
 
-    // Attach filter event listeners
-    document.getElementById('prod-filter-search')?.addEventListener('input', () => loadTable());
-    document.getElementById('prod-filter-cat')?.addEventListener('change', () => loadTable());
-    document.getElementById('prod-filter-stock')?.addEventListener('change', () => loadTable());
+    async function loadTable(forceRefresh = false) {
+      const items = await service.getProducts({ forceRefresh });
+      if (!isCurrent()) return;
+      cachedProducts = items || [];
+      filterAndRender();
+    }
 
-    await loadTable();
+    // Attach instant in-memory filter event listeners
+    container.querySelector('#prod-filter-search')?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(filterAndRender, 100);
+    });
+    container.querySelector('#prod-filter-cat')?.addEventListener('change', filterAndRender);
+    container.querySelector('#prod-filter-stock')?.addEventListener('change', filterAndRender);
+
+    // Fetch lightweight categories & products in parallel
+    const catFetcher = service.getCategoriesLite ? service.getCategoriesLite() : service.getCategories();
+    const [categories] = await Promise.all([
+      catFetcher,
+      loadTable(false)
+    ]);
+    if (!isCurrent()) return;
+
+    const catSelect = container.querySelector('#prod-filter-cat');
+    if (catSelect && Array.isArray(categories)) {
+      catSelect.innerHTML = `<option value="all">All Categories</option>` +
+        categories.map(c => `<option value="${c.slug}" ${initialCategory === c.slug ? 'selected' : ''}>${c.name}</option>`).join('');
+      if (initialCategory !== 'all') {
+        catSelect.value = initialCategory;
+        filterAndRender();
+      }
+    }
+
+    return () => clearTimeout(searchTimer);
   }
 };

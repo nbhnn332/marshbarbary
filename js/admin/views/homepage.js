@@ -13,11 +13,15 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS.homepage = {
   title: 'Homepage Management',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
-    const config = await service.getHomepageConfig();
-    const categories = await service.getCategories();
-    const products = await service.getProducts();
+    const isCurrent = params.isCurrent || (() => true);
+    const [config, categories, products] = await Promise.all([
+      service.getHomepageConfig(),
+      service.getCategories(),
+      service.getProducts()
+    ]);
+    if (!isCurrent()) return;
 
     const hero = config.hero || {
       image: window.MB_FALLBACK_SVG || '',
@@ -189,7 +193,7 @@ window.MB_ADMIN_VIEWS.homepage = {
                   <div style="display: flex; gap: 6px; overflow-x: auto;">
                     ${activeCats.map(c => `
                       <div style="flex: 1; min-width: 60px; text-align: center;">
-                        <img src="../${c.image}" alt="" style="width: 100%; height: 50px; object-fit: cover; border-radius: 2px;">
+                        <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(c.image || (window.MB_FALLBACK_SVG || '')) : '../' + c.image}" alt="" loading="lazy" decoding="async" style="width: 100%; height: 50px; object-fit: cover; border-radius: 2px;" onerror="this.src=window.MB_FALLBACK_SVG || '';">
                         <div style="font-size: 9px; font-weight: 500; margin-top: 2px;">${c.name}</div>
                       </div>
                     `).join('')}

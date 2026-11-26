@@ -46,10 +46,38 @@ window.MB_ADMIN_SHELL = (() => {
     }
   ];
 
+  let renderedSidebarSignature = null;
+  let renderedTopbarSignature = null;
+  let docClickBound = false;
+
+  function resolveNavKey(currentRoute) {
+    if (!currentRoute) return 'dashboard';
+    if (currentRoute === 'product-edit' || currentRoute.startsWith('products')) return 'products';
+    if (currentRoute === 'order-detail' || currentRoute.startsWith('orders')) return 'orders';
+    if (currentRoute === 'customer-detail' || currentRoute.startsWith('customers')) return 'customers';
+    if (currentRoute === 'return-detail' || currentRoute.startsWith('returns')) return 'returns';
+    if (currentRoute === 'instagram-feed') return 'about-slider';
+    return currentRoute;
+  }
+
   function renderSidebar(currentRoute) {
     const user = window.MB_ADMIN_AUTH?.getCurrentUser() || { name: 'Admin', role: 'SUPER_ADMIN' };
     const userRole = user.role || 'SUPER_ADMIN';
     const isSuperAdmin = userRole === 'SUPER_ADMIN';
+    const activeKey = resolveNavKey(currentRoute);
+    const sig = `${user.id || ''}:${userRole}:${JSON.stringify(user.permissions || [])}`;
+
+    const sidebarEl = document.getElementById('admin-sidebar');
+    if (!sidebarEl) return;
+
+    if (renderedSidebarSignature === sig && sidebarEl.querySelector('.admin-nav')) {
+      sidebarEl.querySelectorAll('.admin-nav-item').forEach(el => {
+        el.classList.toggle('active', el.getAttribute('data-nav') === activeKey);
+      });
+      return;
+    }
+
+    renderedSidebarSignature = sig;
 
     let html = `
       <div class="admin-sidebar-header">
@@ -71,11 +99,7 @@ window.MB_ADMIN_SHELL = (() => {
       if (allowedItems.length > 0) {
         html += `<div class="admin-nav-section-title">${sec.title}</div>`;
         allowedItems.forEach(item => {
-          const isActive = currentRoute === item.id || 
-            (item.id === 'orders' && currentRoute.startsWith('orders')) || 
-            (item.id === 'products' && currentRoute.startsWith('products')) || 
-            (item.id === 'customers' && currentRoute.startsWith('customers')) || 
-            (item.id === 'returns' && currentRoute.startsWith('returns'));
+          const isActive = activeKey === item.id;
           html += `
             <a href="#/${item.id}" class="admin-nav-item ${isActive ? 'active' : ''}" data-nav="${item.id}">
               <span class="admin-nav-icon">${item.icon}</span>
@@ -122,29 +146,41 @@ window.MB_ADMIN_SHELL = (() => {
       </div>
     `;
 
-    const sidebarEl = document.getElementById('admin-sidebar');
-    if (sidebarEl) {
-      sidebarEl.innerHTML = html;
+    sidebarEl.innerHTML = html;
 
-      // Event listeners
-      document.getElementById('role-switcher-select')?.addEventListener('change', (e) => {
-        window.MB_ADMIN_AUTH?.switchRole(e.target.value);
-      });
-      document.getElementById('admin-logout-btn')?.addEventListener('click', () => {
-        window.MB_ADMIN_AUTH?.logout();
-      });
-    }
+    // Event listeners
+    document.getElementById('role-switcher-select')?.addEventListener('change', (e) => {
+      renderedSidebarSignature = null;
+      renderedTopbarSignature = null;
+      window.MB_ADMIN_AUTH?.switchRole(e.target.value);
+    });
+    document.getElementById('admin-logout-btn')?.addEventListener('click', () => {
+      window.MB_ADMIN_AUTH?.logout();
+    });
   }
 
   function renderTopbar(title = 'Dashboard') {
     const user = window.MB_ADMIN_AUTH?.getCurrentUser() || { name: 'Elena Rostova', role: 'SUPER_ADMIN', avatar: 'ER' };
+    const topbarEl = document.getElementById('admin-topbar');
+    if (!topbarEl) return;
+
+    const topSig = `${user.name || ''}:${user.role || ''}`;
+    const existingTitleEl = document.getElementById('topbar-page-title');
+    if (renderedTopbarSignature === topSig && existingTitleEl) {
+      existingTitleEl.textContent = title;
+      const notifDrop = document.getElementById('topbar-notif-dropdown');
+      if (notifDrop) notifDrop.style.display = 'none';
+      return;
+    }
+
+    renderedTopbarSignature = topSig;
 
     let html = `
       <div style="display: flex; align-items: center; gap: 16px;">
         <button id="mobile-sidebar-toggle" class="admin-btn admin-btn-outline admin-btn-sm" style="display: none; padding: 6px 10px;" aria-label="Toggle navigation">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
-        <div style="font-family: var(--font-serif); font-size: 20px; font-weight: 500; letter-spacing: 0.05em; color: var(--mb-admin-text);">
+        <div id="topbar-page-title" style="font-family: var(--font-serif); font-size: 20px; font-weight: 500; letter-spacing: 0.05em; color: var(--mb-admin-text);">
           ${title}
         </div>
       </div>
@@ -187,51 +223,53 @@ window.MB_ADMIN_SHELL = (() => {
       </div>
     `;
 
-    const topbarEl = document.getElementById('admin-topbar');
-    if (topbarEl) {
-      topbarEl.innerHTML = html;
+    topbarEl.innerHTML = html;
 
-      // Toggle mobile drawer
-      document.getElementById('mobile-sidebar-toggle')?.addEventListener('click', () => {
-        document.getElementById('admin-sidebar')?.classList.toggle('open');
-      });
+    // Toggle mobile drawer
+    document.getElementById('mobile-sidebar-toggle')?.addEventListener('click', () => {
+      document.getElementById('admin-sidebar')?.classList.toggle('open');
+    });
 
-      // Notification dropdown toggle
-      const notifBtn = document.getElementById('topbar-notif-btn');
+    // Notification dropdown toggle
+    const notifBtn = document.getElementById('topbar-notif-btn');
+    notifBtn?.addEventListener('click', async (e) => {
+      e.stopPropagation();
       const notifDrop = document.getElementById('topbar-notif-dropdown');
-      notifBtn?.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const isOpen = notifDrop.style.display === 'block';
-        notifDrop.style.display = isOpen ? 'none' : 'block';
-        if (!isOpen && window.MB_ADMIN_SERVICE) {
-          const logs = await window.MB_ADMIN_SERVICE.getAuditLogs();
-          const listEl = document.getElementById('topbar-notif-list');
-          if (listEl) {
-            listEl.innerHTML = logs.slice(0, 4).map(l => `
-              <div style="padding: 6px 0; border-bottom: 1px solid var(--mb-admin-border);">
-                <div style="font-weight: 500; color: var(--mb-admin-text);">${l.action}</div>
-                <div style="color: var(--mb-admin-muted);">${l.details || l.entity}</div>
-                <div style="font-size: 9px; color: var(--mb-admin-muted); margin-top: 2px;">${l.timestamp}</div>
-              </div>
-            `).join('');
-          }
+      if (!notifDrop) return;
+      const isOpen = notifDrop.style.display === 'block';
+      notifDrop.style.display = isOpen ? 'none' : 'block';
+      if (!isOpen && window.MB_ADMIN_SERVICE) {
+        const logs = await window.MB_ADMIN_SERVICE.getAuditLogs();
+        const listEl = document.getElementById('topbar-notif-list');
+        if (listEl) {
+          listEl.innerHTML = logs.slice(0, 4).map(l => `
+            <div style="padding: 6px 0; border-bottom: 1px solid var(--mb-admin-border);">
+              <div style="font-weight: 500; color: var(--mb-admin-text);">${l.action}</div>
+              <div style="color: var(--mb-admin-muted);">${l.details || l.entity}</div>
+              <div style="font-size: 9px; color: var(--mb-admin-muted); margin-top: 2px;">${l.timestamp}</div>
+            </div>
+          `).join('');
         }
-      });
+      }
+    });
 
+    if (!docClickBound) {
+      docClickBound = true;
       document.addEventListener('click', () => {
+        const notifDrop = document.getElementById('topbar-notif-dropdown');
         if (notifDrop) notifDrop.style.display = 'none';
       });
-
-      // Omni search handler
-      document.getElementById('omni-search')?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          const q = e.target.value.trim();
-          if (q) {
-            window.location.hash = `#/orders?q=${encodeURIComponent(q)}`;
-          }
-        }
-      });
     }
+
+    // Omni search handler
+    document.getElementById('omni-search')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const q = e.target.value.trim();
+        if (q) {
+          window.location.hash = `#/orders?q=${encodeURIComponent(q)}`;
+        }
+      }
+    });
   }
 
   // Toast System

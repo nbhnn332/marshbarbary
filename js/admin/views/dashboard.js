@@ -8,12 +8,18 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS.dashboard = {
   title: 'Operations Dashboard',
   
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
-    const orders = await service.getOrders();
-    const products = await service.getProducts();
+    const isCurrent = params.isCurrent || (() => true);
+
+    const [orders, products, returns] = await Promise.all([
+      service.getOrders(),
+      service.getProducts(),
+      service.getReturns()
+    ]);
+    if (!isCurrent()) return;
     const customers = await service.getCustomers();
-    const returns = await service.getReturns();
+    if (!isCurrent()) return;
 
     // Calculations
     const validOrders = orders.filter(o => o.status !== 'CANCELLED');
@@ -249,7 +255,7 @@ window.MB_ADMIN_VIEWS.dashboard = {
               </div>
             ` : lowStockItems.slice(0, 4).map(p => `
               <div style="display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: var(--mb-radius-sm); border: 1px solid var(--mb-admin-border);">
-                <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(p.image) : '../' + p.image}" alt="" style="width: 40px; height: 48px; object-fit: cover; border-radius: 2px;">
+                <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(p.image) : '../' + p.image}" alt="" loading="lazy" decoding="async" style="width: 40px; height: 48px; object-fit: cover; border-radius: 2px;">
                 <div style="flex: 1; min-width: 0;">
                   <div style="font-weight: 500; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--mb-admin-text);">
                     ${p.name}
@@ -272,13 +278,14 @@ window.MB_ADMIN_VIEWS.dashboard = {
     container.querySelector('#btn-quick-sync')?.addEventListener('click', async () => {
       window.MB_ADMIN_SHELL.showToast('Syncing with live Supabase database...', 'info');
       try {
-        if (window.MB_DATA?.loadLiveCatalog) {
-          await window.MB_DATA.loadLiveCatalog();
-        }
-        await service.getProducts();
-        await service.getCategories();
-        await service.getOrders();
-        await service.getCustomers();
+        service.invalidateCache?.();
+        await Promise.all([
+          window.MB_DATA?.loadLiveCatalog ? window.MB_DATA.loadLiveCatalog() : Promise.resolve(),
+          service.getProducts({ forceRefresh: true }),
+          service.getCategories({ forceRefresh: true }),
+          service.getOrders({ forceRefresh: true })
+        ]);
+        await service.getCustomers({ forceRefresh: true });
         window.MB_ADMIN_SHELL.showToast('Database synchronization complete', 'success');
         window.location.reload();
       } catch (err) {

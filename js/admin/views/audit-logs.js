@@ -8,8 +8,9 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS['audit-logs'] = {
   title: 'Security & Audit Logs',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
+    const isCurrent = params.isCurrent || (() => true);
 
     container.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
@@ -76,11 +77,13 @@ window.MB_ADMIN_VIEWS['audit-logs'] = {
     `;
 
     async function loadLogs() {
-      const search = document.getElementById('log-search-input')?.value || '';
-      const action = document.getElementById('log-filter-action')?.value || 'all';
+      const search = container.querySelector('#log-search-input')?.value || '';
+      const action = container.querySelector('#log-filter-action')?.value || 'all';
 
       const logs = await service.getAuditLogs({ search, action });
-      const tbody = document.getElementById('logs-tbody');
+      if (!isCurrent()) return;
+      const tbody = container.querySelector('#logs-tbody');
+      if (!tbody) return;
 
       if (!logs.length) {
         tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--mb-admin-muted);">No audit entries matching filters.</td></tr>`;

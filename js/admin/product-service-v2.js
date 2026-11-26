@@ -358,8 +358,9 @@ window.MB_PRODUCT_PERSISTENCE = (() => {
     }
 
     // --- STEP D: Refresh Local Store Cache ---
+    window.MB_ADMIN_SERVICE?.invalidateCache?.('products', 'categories', 'categoriesLite');
     if (window.MB_ADMIN_SERVICE?.getProducts) {
-      await window.MB_ADMIN_SERVICE.getProducts();
+      await window.MB_ADMIN_SERVICE.getProducts({ forceRefresh: true });
     }
 
     return {

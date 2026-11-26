@@ -96,115 +96,195 @@ window.MB_ADMIN_SERVICE = (() => {
     return newLog;
   }
 
-  // PRODUCTS CRUD
-  async function getProducts(filters = {}) {
-    if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
-      const { url, anonKey } = window.MB_SUPABASE_CONFIG;
-      const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
+  // Session memory cache & in-flight request deduplication
+  const CACHE_TTL = {
+    products: 45000,
+    categories: 60000,
+    categoriesLite: 60000,
+    orders: 8000,
+    customers: 20000,
+    homepage: 60000,
+    slider_home: 60000,
+    slider_about: 60000
+  };
+  const _memCache = new Map();
+  const _inflight = new Map();
+  let _settingsTableMissing = false;
+
+  function getCached(key) {
+    const entry = _memCache.get(key);
+    if (!entry) return null;
+    const ttl = CACHE_TTL[key] || 30000;
+    if (Date.now() - entry.ts > ttl) return null;
+    return entry.data;
+  }
+
+  function setCached(key, data) {
+    _memCache.set(key, { ts: Date.now(), data });
+    return data;
+  }
+
+  function invalidateCache(...keys) {
+    if (!keys || keys.length === 0) {
+      _memCache.clear();
+      return;
+    }
+    keys.forEach(k => _memCache.delete(k));
+  }
+
+  function runSingleFlight(key, fn) {
+    if (_inflight.has(key)) return _inflight.get(key);
+    const p = (async () => {
       try {
-        const [prodRes, catRes] = await Promise.all([
-          fetch(`${url}/rest/v1/products?select=*,images:product_images(*),variants:product_variants(*)&order=created_at.desc`, { headers }),
-          fetch(`${url}/rest/v1/categories?select=*`, { headers })
-        ]);
+        return await fn();
+      } finally {
+        _inflight.delete(key);
+      }
+    })();
+    _inflight.set(key, p);
+    return p;
+  }
 
-        if (prodRes.ok) {
-          const liveProds = await prodRes.json();
-          const catMap = new Map();
-          if (catRes.ok) {
-            const cats = await catRes.json();
-            cats.forEach(c => catMap.set(c.id, c.slug));
-          }
+  // PRODUCTS CRUD
+  async function loadAllProductsRaw(forceRefresh = false) {
+    if (!forceRefresh) {
+      const cached = getCached('products');
+      if (cached) return cached;
+    }
 
-          function parseImgMeta(altText, fallbackIdx) {
-            if (!altText) return { role: 'main', index: fallbackIdx };
-            if (altText.startsWith('{') && altText.endsWith('}')) {
-              try {
-                const parsed = JSON.parse(altText);
-                if (parsed.role) return parsed;
-              } catch(e) {}
+    return runSingleFlight('products', async () => {
+      if (!forceRefresh) {
+        const recheck = getCached('products');
+        if (recheck) return recheck;
+      }
+
+      if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+        const { url, anonKey } = window.MB_SUPABASE_CONFIG;
+        const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
+        try {
+          const cachedCats = !forceRefresh ? (getCached('categoriesLite') || getCached('categories')) : null;
+          const [prodRes, catRes] = await Promise.all([
+            fetch(`${url}/rest/v1/products?select=*,images:product_images(*),variants:product_variants(*)&order=created_at.desc`, { headers }),
+            cachedCats
+              ? Promise.resolve(null)
+              : fetch(`${url}/rest/v1/categories?select=id,name,slug,display_order,is_active&order=display_order`, { headers })
+          ]);
+
+          if (prodRes.ok) {
+            const liveProds = await prodRes.json();
+            const catMap = new Map();
+            if (catRes && catRes.ok) {
+              const cats = await catRes.json();
+              const liteCats = (cats || []).map(c => ({
+                id: c.id,
+                name: c.name,
+                slug: c.slug,
+                displayOrder: c.display_order || 1,
+                status: c.is_active === false ? 'hidden' : 'active'
+              }));
+              setCached('categoriesLite', liteCats);
+              liteCats.forEach(c => catMap.set(c.id, c.slug));
+            } else if (cachedCats) {
+              cachedCats.forEach(c => catMap.set(c.id, c.slug));
             }
-            if (altText.startsWith('color:')) {
-              const cName = altText.replace(/^color:/, '').trim() || 'Standard';
-              return { role: 'color', colorName: cName, index: fallbackIdx };
-            }
-            return { role: 'main', index: fallbackIdx };
-          }
 
-          const mapped = liveProds.map(p => {
-            const sortedImgs = (p.images || []).sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
-            const mainImgs = [];
-            const colorGalleries = {};
-
-            sortedImgs.forEach((img, idx) => {
-              const meta = parseImgMeta(img.alt_text, idx);
-              if (meta.role === 'color' && meta.colorName) {
-                const cName = meta.colorName;
-                colorGalleries[cName] = colorGalleries[cName] || [];
-                colorGalleries[cName].push(img.storage_path);
-              } else {
-                mainImgs.push(img);
+            function parseImgMeta(altText, fallbackIdx) {
+              if (!altText) return { role: 'main', index: fallbackIdx };
+              if (altText.startsWith('{') && altText.endsWith('}')) {
+                try {
+                  const parsed = JSON.parse(altText);
+                  if (parsed.role) return parsed;
+                } catch(e) {}
               }
-            });
+              if (altText.startsWith('color:')) {
+                const cName = altText.replace(/^color:/, '').trim() || 'Standard';
+                return { role: 'color', colorName: cName, index: fallbackIdx };
+              }
+              return { role: 'main', index: fallbackIdx };
+            }
 
-            const mainImg = mainImgs[0]?.storage_path || (window.MB_FALLBACK_SVG || '');
-            const gallery = mainImgs.map(i => i.storage_path);
-            const rawVariants = p.variants || [];
-            const variants = rawVariants.map(v => {
-              const vColor = (v.color || 'Standard').trim();
-              const vImgs = colorGalleries[vColor] || [];
+            const mapped = liveProds.map(p => {
+              const sortedImgs = (p.images || []).sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
+              const mainImgs = [];
+              const colorGalleries = {};
+
+              sortedImgs.forEach((img, idx) => {
+                const meta = parseImgMeta(img.alt_text, idx);
+                if (meta.role === 'color' && meta.colorName) {
+                  const cName = meta.colorName;
+                  colorGalleries[cName] = colorGalleries[cName] || [];
+                  colorGalleries[cName].push(img.storage_path);
+                } else {
+                  mainImgs.push(img);
+                }
+              });
+
+              const mainImg = mainImgs[0]?.storage_path || (window.MB_FALLBACK_SVG || '');
+              const gallery = mainImgs.map(i => i.storage_path);
+              const rawVariants = p.variants || [];
+              const variants = rawVariants.map(v => {
+                const vColor = (v.color || 'Standard').trim();
+                const vImgs = colorGalleries[vColor] || [];
+                return {
+                  ...v,
+                  stock: v.stock_qty,
+                  image_url: vImgs[0] || mainImg,
+                  images: vImgs
+                };
+              });
+
+              const totalStock = variants.reduce((sum, v) => sum + (v.stock_qty || 0), 0);
+              const resolvedCat = catMap.get(p.category_id) || 'dresses';
+
               return {
-                ...v,
-                stock: v.stock_qty,
-                image_url: vImgs[0] || mainImg,
-                images: vImgs
+                id: p.id,
+                name: p.name,
+                slug: p.slug,
+                sku: variants[0]?.sku || `MB-${p.name.substring(0, 3).toUpperCase()}`,
+                category: resolvedCat,
+                price: Number(p.base_price || 0),
+                salePrice: p.sale_price ? Number(p.sale_price) : null,
+                stock: totalStock,
+                lowStockThreshold: p.low_stock_threshold || 5,
+                status: p.is_active ? 'active' : 'draft',
+                featured: Boolean(p.is_featured),
+                newArrival: Boolean(p.is_featured),
+                shortDescription: p.description,
+                description: p.description,
+                fabric: p.fabric || '',
+                care: p.care_instructions || '',
+                image: mainImg,
+                gallery: gallery.length ? gallery : [mainImg],
+                colorGalleries: colorGalleries,
+                variants: variants
               };
             });
 
-            const totalStock = variants.reduce((sum, v) => sum + (v.stock_qty || 0), 0);
-            const resolvedCat = catMap.get(p.category_id) || 'dresses';
-
-            return {
-              id: p.id,
-              name: p.name,
-              slug: p.slug,
-              sku: variants[0]?.sku || `MB-${p.name.substring(0, 3).toUpperCase()}`,
-              category: resolvedCat,
-              price: Number(p.base_price || 0),
-              salePrice: p.sale_price ? Number(p.sale_price) : null,
-              stock: totalStock,
-              lowStockThreshold: p.low_stock_threshold || 5,
-              status: p.is_active ? 'active' : 'draft',
-              featured: Boolean(p.is_featured),
-              newArrival: Boolean(p.is_featured),
-              shortDescription: p.description,
-              description: p.description,
-              fabric: p.fabric || '',
-              care: p.care_instructions || '',
-              image: mainImg,
-              gallery: gallery.length ? gallery : [mainImg],
-              colorGalleries: colorGalleries,
-              variants: variants
-            };
-          });
-
-          setCollection(STORAGE_KEYS.PRODUCTS, mapped);
+            setCollection(STORAGE_KEYS.PRODUCTS, mapped);
+            return setCached('products', mapped);
+          }
+        } catch (err) {
+          console.warn('[AdminService] Supabase getProducts warning:', err);
         }
-      } catch (err) {
-        console.warn('[AdminService] Supabase getProducts warning:', err);
       }
-    }
 
-    let list = getCollection(STORAGE_KEYS.PRODUCTS, []);
-    if ((!list || list.length === 0) && window.MB_DATA && Array.isArray(window.MB_DATA.products) && window.MB_DATA.products.length > 0) {
-      list = window.MB_DATA.products.map(p => ({
-        ...p,
-        variants: p.variants || []
-      }));
-      setCollection(STORAGE_KEYS.PRODUCTS, list);
-    }
+      let list = getCollection(STORAGE_KEYS.PRODUCTS, []);
+      if ((!list || list.length === 0) && window.MB_DATA && Array.isArray(window.MB_DATA.products) && window.MB_DATA.products.length > 0) {
+        list = window.MB_DATA.products.map(p => ({
+          ...p,
+          variants: p.variants || []
+        }));
+        setCollection(STORAGE_KEYS.PRODUCTS, list);
+      }
+      return setCached('products', list);
+    });
+  }
+
+  async function getProducts(filters = {}) {
+    let list = [...(await loadAllProductsRaw(Boolean(filters.forceRefresh)))];
 
     if (filters.category && filters.category !== 'all') {
-      list = list.filter(p => p.category.toLowerCase() === filters.category.toLowerCase());
+      list = list.filter(p => (p.category || '').toLowerCase() === filters.category.toLowerCase());
     }
     if (filters.status && filters.status !== 'all') {
       list = list.filter(p => p.status === filters.status);
@@ -212,8 +292,8 @@ window.MB_ADMIN_SERVICE = (() => {
     if (filters.search) {
       const q = filters.search.toLowerCase();
       list = list.filter(p => 
-        p.name.toLowerCase().includes(q) || 
-        p.sku.toLowerCase().includes(q) ||
+        (p.name || '').toLowerCase().includes(q) || 
+        (p.sku || '').toLowerCase().includes(q) ||
         (p.shortDescription && p.shortDescription.toLowerCase().includes(q))
       );
     }
@@ -489,6 +569,7 @@ window.MB_ADMIN_SERVICE = (() => {
     }
 
     setCollection(STORAGE_KEYS.PRODUCTS, list);
+    invalidateCache('products', 'categories', 'categoriesLite');
 
     // Refresh live storefront catalog
     if (window.MB_DATA?.loadLiveCatalog) {
@@ -545,6 +626,8 @@ window.MB_ADMIN_SERVICE = (() => {
       logAction('PRODUCT_DELETED', 'Product', id, `Deleted product "${removed.name}" from database`);
     }
 
+    invalidateCache('products', 'categories', 'categoriesLite');
+
     // 3. Keep live storefront window.MB_DATA in sync
     if (window.MB_DATA && Array.isArray(window.MB_DATA.products)) {
       window.MB_DATA.products = window.MB_DATA.products.filter(p => p.id !== id);
@@ -583,46 +666,99 @@ window.MB_ADMIN_SERVICE = (() => {
       }
     }
 
+    invalidateCache('products');
     return item;
   }
 
   // CATEGORIES CRUD
-  async function getCategories() {
-    if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
-      const { url, anonKey } = window.MB_SUPABASE_CONFIG;
-      const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
-      try {
-        const res = await fetch(`${url}/rest/v1/categories?order=display_order`, { headers });
-        if (res.ok) {
-          const liveCats = await res.json();
-          if (Array.isArray(liveCats)) {
-            // Count products per category
-            let prods = [];
-            try {
-              const pRes = await fetch(`${url}/rest/v1/products?select=id,category_id`, { headers });
-              if (pRes.ok) prods = await pRes.json();
-            } catch (pe) {}
-
-            const mapped = liveCats.map(c => ({
-              id: c.id,
-              name: c.name,
-              slug: c.slug,
-              description: c.description || '',
-              image: c.image_url || (window.MB_FALLBACK_SVG || ''),
-              displayOrder: c.display_order || 1,
-              status: c.is_active ? 'active' : 'hidden',
-              productCount: prods.filter(p => p.category_id === c.id).length
-            }));
-
-            setCollection(STORAGE_KEYS.CATEGORIES, mapped);
-            return mapped;
-          }
-        }
-      } catch (err) {
-        console.warn('[AdminService] Supabase getCategories error:', err);
-      }
+  async function getCategoriesLite(options = {}) {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    if (!forceRefresh) {
+      const fullCached = getCached('categories');
+      if (fullCached) return fullCached;
+      const liteCached = getCached('categoriesLite');
+      if (liteCached) return liteCached;
     }
-    return getCollection(STORAGE_KEYS.CATEGORIES, window.MB_ADMIN_MODELS?.seedCategories || []);
+
+    return runSingleFlight('categoriesLite', async () => {
+      if (!forceRefresh) {
+        const recheck = getCached('categories') || getCached('categoriesLite');
+        if (recheck) return recheck;
+      }
+
+      if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+        const { url, anonKey } = window.MB_SUPABASE_CONFIG;
+        const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
+        try {
+          const res = await fetch(`${url}/rest/v1/categories?select=id,name,slug,display_order,is_active&order=display_order`, { headers });
+          if (res.ok) {
+            const rows = await res.json();
+            if (Array.isArray(rows)) {
+              const mapped = rows.map(c => ({
+                id: c.id,
+                name: c.name,
+                slug: c.slug,
+                displayOrder: c.display_order || 1,
+                status: c.is_active === false ? 'hidden' : 'active'
+              }));
+              return setCached('categoriesLite', mapped);
+            }
+          }
+        } catch (err) {
+          console.warn('[AdminService] Supabase getCategoriesLite warning:', err);
+        }
+      }
+      return setCached('categoriesLite', getCollection(STORAGE_KEYS.CATEGORIES, window.MB_ADMIN_MODELS?.seedCategories || []));
+    });
+  }
+
+  async function getCategories(options = {}) {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    if (!forceRefresh) {
+      const cached = getCached('categories');
+      if (cached) return cached;
+    }
+
+    return runSingleFlight('categories', async () => {
+      if (!forceRefresh) {
+        const recheck = getCached('categories');
+        if (recheck) return recheck;
+      }
+
+      if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+        const { url, anonKey } = window.MB_SUPABASE_CONFIG;
+        const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
+        try {
+          const [res, pRes] = await Promise.all([
+            fetch(`${url}/rest/v1/categories?order=display_order`, { headers }),
+            fetch(`${url}/rest/v1/products?select=id,category_id`, { headers }).catch(() => null)
+          ]);
+          if (res.ok) {
+            const liveCats = await res.json();
+            if (Array.isArray(liveCats)) {
+              const prods = (pRes && pRes.ok) ? await pRes.json().catch(() => []) : [];
+              const mapped = liveCats.map(c => ({
+                id: c.id,
+                name: c.name,
+                slug: c.slug,
+                description: c.description || '',
+                image: c.image_url || (window.MB_FALLBACK_SVG || ''),
+                displayOrder: c.display_order || 1,
+                status: c.is_active ? 'active' : 'hidden',
+                productCount: (prods || []).filter(p => p.category_id === c.id).length
+              }));
+
+              setCollection(STORAGE_KEYS.CATEGORIES, mapped);
+              setCached('categoriesLite', mapped.map(({ id, name, slug, displayOrder, status }) => ({ id, name, slug, displayOrder, status })));
+              return setCached('categories', mapped);
+            }
+          }
+        } catch (err) {
+          console.warn('[AdminService] Supabase getCategories error:', err);
+        }
+      }
+      return setCached('categories', getCollection(STORAGE_KEYS.CATEGORIES, window.MB_ADMIN_MODELS?.seedCategories || []));
+    });
   }
 
   async function getCategoryById(id) {
@@ -724,6 +860,7 @@ window.MB_ADMIN_SERVICE = (() => {
     }
 
     setCollection(STORAGE_KEYS.CATEGORIES, list);
+    invalidateCache('categories', 'categoriesLite', 'products');
 
     // Refresh live storefront catalog
     if (window.MB_DATA?.loadLiveCatalog) {
@@ -791,6 +928,7 @@ window.MB_ADMIN_SERVICE = (() => {
       setCollection(STORAGE_KEYS.CATEGORIES, list);
       logAction('CATEGORY_DELETED', 'Category', id, `Deleted category "${removed.name}"`);
     }
+    invalidateCache('categories', 'categoriesLite', 'products');
 
     if (window.MB_DATA?.loadLiveCatalog) {
       window.MB_DATA.loadLiveCatalog().catch(() => {});
@@ -876,12 +1014,22 @@ window.MB_ADMIN_SERVICE = (() => {
   }
 
   // ORDERS CRUD
-  // ORDERS CRUD
-  async function getOrders(filters = {}) {
-    const orderMap = new Map();
+  async function loadAllOrdersRaw(forceRefresh = false) {
+    if (!forceRefresh) {
+      const cached = getCached('orders');
+      if (cached) return cached;
+    }
 
-    // 1. Fetch directly from live Supabase orders table
-    if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+    return runSingleFlight('orders', async () => {
+      if (!forceRefresh) {
+        const recheck = getCached('orders');
+        if (recheck) return recheck;
+      }
+
+      const orderMap = new Map();
+
+      // 1. Fetch directly from live Supabase orders table
+      if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
       const { url, anonKey } = window.MB_SUPABASE_CONFIG;
       const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
       try {
@@ -1063,11 +1211,16 @@ window.MB_ADMIN_SERVICE = (() => {
       return db - da;
     });
 
-    if (rawList.length > 0) {
-      setCollection(STORAGE_KEYS.ORDERS, rawList);
-    }
+      if (rawList.length > 0) {
+        setCollection(STORAGE_KEYS.ORDERS, rawList);
+      }
 
-    let list = rawList.map(normalizeOrder);
+      return setCached('orders', rawList.map(normalizeOrder));
+    });
+  }
+
+  async function getOrders(filters = {}) {
+    let list = [...(await loadAllOrdersRaw(Boolean(filters.forceRefresh)))];
     if (filters.status && filters.status !== 'all') {
       list = list.filter(o => o.status === filters.status);
     }
@@ -1241,6 +1394,7 @@ window.MB_ADMIN_SERVICE = (() => {
       }));
     } catch (e) {}
 
+    invalidateCache('orders', 'customers');
     logAction('ORDER_STATUS_UPDATED', 'Order', order.orderNumber, 'Status updated from ' + oldStatus + ' to ' + newStatus);
     return order;
   }
@@ -1259,60 +1413,77 @@ window.MB_ADMIN_SERVICE = (() => {
     });
 
     setCollection(STORAGE_KEYS.ORDERS, list);
+    invalidateCache('orders');
     logAction('ORDER_NOTE_ADDED', 'Order', order.orderNumber, `Added internal note: "${noteText.substring(0, 30)}..."`);
     return order;
   }
 
   // CUSTOMERS
-  async function getCustomers(filters = {}) {
-    let rawList = [];
+  async function loadAllCustomersRaw(forceRefresh = false) {
+    if (!forceRefresh) {
+      const cached = getCached('customers');
+      if (cached) return cached;
+    }
 
-    // 1. Fetch directly from live Supabase profiles and orders
-    if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
-      const { url, anonKey } = window.MB_SUPABASE_CONFIG;
-      const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
-      try {
-        const [profRes, ordRes] = await Promise.all([
-          fetch(`${url}/rest/v1/profiles?select=*`, { headers }),
-          fetch(`${url}/rest/v1/orders?select=id,customer_id,shipping_address,total_amount,created_at`, { headers })
-        ]);
+    return runSingleFlight('customers', async () => {
+      if (!forceRefresh) {
+        const recheck = getCached('customers');
+        if (recheck) return recheck;
+      }
 
-        const profiles = profRes.ok ? await profRes.json() : [];
-        const liveOrders = ordRes.ok ? await ordRes.json() : [];
+      let rawList = [];
 
-        const customerMap = new Map();
+      // 1. Fetch directly from live Supabase profiles and orders (reuse cached orders if available)
+      if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+        const { url, anonKey } = window.MB_SUPABASE_CONFIG;
+        const headers = { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey };
+        try {
+          const cachedOrders = !forceRefresh ? getCached('orders') : null;
+          const [profRes, ordRes] = await Promise.all([
+            fetch(`${url}/rest/v1/profiles?select=*`, { headers }),
+            cachedOrders
+              ? Promise.resolve(null)
+              : fetch(`${url}/rest/v1/orders?select=id,user_id,shipping_address,total_amount,created_at`, { headers })
+          ]);
 
-        if (Array.isArray(profiles)) {
-          profiles.forEach(p => {
-            const customerOrders = Array.isArray(liveOrders) ? liveOrders.filter(o => o.customer_id === p.id) : [];
-            const spent = customerOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
-            const latestOrderWithAddr = customerOrders.find(o => o.shipping_address && (o.shipping_address.address_line1 || o.shipping_address.line1 || o.shipping_address.city));
-            const shipAddr = latestOrderWithAddr?.shipping_address || {};
+          const profiles = profRes.ok ? await profRes.json() : [];
+          const liveOrders = cachedOrders
+            ? cachedOrders.map(o => ({ id: o.id, user_id: o.user_id || null, shipping_address: { ...(o.shippingAddress || {}), email: o.customer?.email }, total_amount: o.total, created_at: o.date }))
+            : (ordRes && ordRes.ok ? await ordRes.json() : []);
 
-            customerMap.set(p.id, {
-              id: p.id,
-              name: p.full_name || 'Patron',
-              email: p.email || '',
-              phone: p.phone || shipAddr.phone || '',
-              city: shipAddr.city || 'Mumbai',
-              state: shipAddr.state || 'Maharashtra',
-              joinedAt: (p.created_at || new Date().toISOString()).substring(0, 10),
-              ordersCount: customerOrders.length,
-              totalSpent: spent,
-              addresses: (shipAddr.city || shipAddr.address_line1 || shipAddr.line1) ? [shipAddr] : []
+          const customerMap = new Map();
+
+          if (Array.isArray(profiles)) {
+            profiles.forEach(p => {
+              const customerOrders = Array.isArray(liveOrders) ? liveOrders.filter(o => o.user_id === p.id || (p.email && o.shipping_address?.email?.toLowerCase() === p.email.toLowerCase())) : [];
+              const spent = customerOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
+              const latestOrderWithAddr = customerOrders.find(o => o.shipping_address && (o.shipping_address.address_line1 || o.shipping_address.line1 || o.shipping_address.city));
+              const shipAddr = latestOrderWithAddr?.shipping_address || {};
+
+              customerMap.set(p.id, {
+                id: p.id,
+                name: p.full_name || 'Patron',
+                email: p.email || '',
+                phone: p.phone || shipAddr.phone || '',
+                city: shipAddr.city || 'Mumbai',
+                state: shipAddr.state || 'Maharashtra',
+                joinedAt: (p.created_at || new Date().toISOString()).substring(0, 10),
+                ordersCount: customerOrders.length,
+                totalSpent: spent,
+                addresses: (shipAddr.city || shipAddr.address_line1 || shipAddr.line1) ? [shipAddr] : []
+              });
             });
-          });
-        }
+          }
 
-        // Also aggregate customers from orders
-        if (Array.isArray(liveOrders)) {
-          liveOrders.forEach(o => {
-            const addr = o.shipping_address || {};
-            const email = (addr.email || '').toLowerCase();
-            const name = addr.full_name || addr.name || 'Patron';
-            const key = o.customer_id || email;
-            if (key && !customerMap.has(key)) {
-              const custOrders = liveOrders.filter(lo => (lo.customer_id && lo.customer_id === o.customer_id) || (lo.shipping_address?.email?.toLowerCase() === email));
+          // Also aggregate customers from orders
+          if (Array.isArray(liveOrders)) {
+            liveOrders.forEach(o => {
+              const addr = o.shipping_address || {};
+              const email = (addr.email || '').toLowerCase();
+              const name = addr.full_name || addr.name || 'Patron';
+              const key = o.user_id || email;
+              if (key && !customerMap.has(key)) {
+                const custOrders = liveOrders.filter(lo => (lo.user_id && lo.user_id === o.user_id) || (email && lo.shipping_address?.email?.toLowerCase() === email));
               const spent = custOrders.reduce((sum, lo) => sum + Number(lo.total_amount || 0), 0);
               customerMap.set(key, {
                 id: key,
@@ -1453,11 +1624,16 @@ window.MB_ADMIN_SERVICE = (() => {
       }
     }
 
-    if (rawList.length > 0) {
-      setCollection(STORAGE_KEYS.CUSTOMERS, rawList);
-    }
+      if (rawList.length > 0) {
+        setCollection(STORAGE_KEYS.CUSTOMERS, rawList);
+      }
 
-    let list = rawList.map(normalizeCustomer);
+      return setCached('customers', rawList.map(normalizeCustomer));
+    });
+  }
+
+  async function getCustomers(filters = {}) {
+    let list = [...(await loadAllCustomersRaw(Boolean(filters.forceRefresh)))];
     if (filters.search) {
       const q = filters.search.toLowerCase();
       list = list.filter(c => 
@@ -1506,6 +1682,7 @@ window.MB_ADMIN_SERVICE = (() => {
       }
     }
 
+    invalidateCache('customers');
     logAction('CUSTOMER_UPDATED', 'Customer', id, `Updated details for customer ${data.name || id}`);
     return list[idx] ? normalizeCustomer(list[idx]) : null;
   }
@@ -1597,8 +1774,19 @@ window.MB_ADMIN_SERVICE = (() => {
   }
 
   // HOMEPAGE CONFIG
-  async function getHomepageConfig() {
-    const config = getCollection(STORAGE_KEYS.HOMEPAGE, window.MB_ADMIN_MODELS?.seedHomepageConfig);
+  async function getHomepageConfig(options = {}) {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    if (!forceRefresh) {
+      const cached = getCached('homepage');
+      if (cached) return cached;
+    }
+
+    return runSingleFlight('homepage', async () => {
+      if (!forceRefresh) {
+        const recheck = getCached('homepage');
+        if (recheck) return recheck;
+      }
+      const config = getCollection(STORAGE_KEYS.HOMEPAGE, window.MB_ADMIN_MODELS?.seedHomepageConfig);
     const cachedHero = typeof localStorage !== 'undefined' ? localStorage.getItem('mb_hero_image') : null;
     const isStale = (u) => !u || u.includes('cdninstagram') || u.includes('fbcdn') || u.includes('unsplash');
     if (config.hero && isStale(config.hero.image)) {
@@ -1629,7 +1817,8 @@ window.MB_ADMIN_SERVICE = (() => {
       }
     }
 
-    return config;
+      return setCached('homepage', config);
+    });
   }
 
   async function saveHomepageConfig(config) {
@@ -1663,49 +1852,66 @@ window.MB_ADMIN_SERVICE = (() => {
       }
     }
 
+    invalidateCache('homepage');
     logAction('HOMEPAGE_CONFIG_UPDATED', 'Homepage', 'global', 'Updated hero sliders, promotional banners, and campaign imagery');
     return config;
   }
 
   // INDEPENDENT SLIDER MANAGEMENT (Home Slider & About Slider)
-  async function getSliderConfig(sliderId = 'home') {
-    const isHome = sliderId === 'home';
-    const key = isHome ? STORAGE_KEYS.HOME_SLIDER : STORAGE_KEYS.ABOUT_SLIDER;
-    const models = window.MB_ADMIN_MODELS || {};
-    const defaultSeed = isHome ? models.seedHomeSliderConfig : models.seedAboutSliderConfig;
-    
-    // Check Supabase settings if configured
-    if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
-      try {
-        const { url, anonKey } = window.MB_SUPABASE_CONFIG;
-        const settingKey = isHome ? 'home_slider_config' : 'about_slider_config';
-        const res = await fetch(`${url}/rest/v1/settings?key=eq.${settingKey}&limit=1`, {
-          headers: { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey }
-        });
-        if (res.ok) {
-          const rows = await res.json();
-          if (Array.isArray(rows) && rows[0]?.value) {
-            const val = rows[0].value;
-            if (val && typeof val === 'object') {
-              setCollection(key, val);
-              return val;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn(`[AdminService] Error fetching ${sliderId} slider config from Supabase:`, err);
-      }
+  async function getSliderConfig(sliderId = 'home', options = {}) {
+    const cacheKey = `slider_${sliderId}`;
+    const forceRefresh = Boolean(options?.forceRefresh);
+    if (!forceRefresh) {
+      const cached = getCached(cacheKey);
+      if (cached) return cached;
     }
 
-    let config = getCollection(key, defaultSeed || { mode: 'fixed', posts: [] });
-    // Normalize if array was stored previously
-    if (Array.isArray(config)) {
-      config = { mode: 'fixed', posts: config };
-      setCollection(key, config);
-    }
-    if (!config.mode) config.mode = 'fixed';
-    if (!Array.isArray(config.posts)) config.posts = [];
-    return config;
+    return runSingleFlight(cacheKey, async () => {
+      if (!forceRefresh) {
+        const recheck = getCached(cacheKey);
+        if (recheck) return recheck;
+      }
+
+      const isHome = sliderId === 'home';
+      const key = isHome ? STORAGE_KEYS.HOME_SLIDER : STORAGE_KEYS.ABOUT_SLIDER;
+      const models = window.MB_ADMIN_MODELS || {};
+      const defaultSeed = isHome ? models.seedHomeSliderConfig : models.seedAboutSliderConfig;
+      
+      // Check Supabase settings if configured and table exists
+      if (!_settingsTableMissing && window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+        try {
+          const { url, anonKey } = window.MB_SUPABASE_CONFIG;
+          const settingKey = isHome ? 'home_slider_config' : 'about_slider_config';
+          const res = await fetch(`${url}/rest/v1/settings?key=eq.${settingKey}&limit=1`, {
+            headers: { 'apikey': anonKey, 'Authorization': 'Bearer ' + anonKey }
+          });
+          if (res.status === 404) {
+            _settingsTableMissing = true;
+          } else if (res.ok) {
+            const rows = await res.json();
+            if (Array.isArray(rows) && rows[0]?.value) {
+              const val = rows[0].value;
+              if (val && typeof val === 'object') {
+                setCollection(key, val);
+                return setCached(cacheKey, val);
+              }
+            }
+          }
+        } catch (err) {
+          console.warn(`[AdminService] Error fetching ${sliderId} slider config from Supabase:`, err);
+        }
+      }
+
+      let config = getCollection(key, defaultSeed || { mode: 'fixed', posts: [] });
+      // Normalize if array was stored previously
+      if (Array.isArray(config)) {
+        config = { mode: 'fixed', posts: config };
+        setCollection(key, config);
+      }
+      if (!config.mode) config.mode = 'fixed';
+      if (!Array.isArray(config.posts)) config.posts = [];
+      return setCached(cacheKey, config);
+    });
   }
 
   async function saveSliderConfig(sliderId = 'home', config) {
@@ -1725,11 +1931,11 @@ window.MB_ADMIN_SERVICE = (() => {
     }
 
     // Sync with Supabase settings table
-    if (window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
+    if (!_settingsTableMissing && window.MB_SUPABASE_CONFIG && window.MB_SUPABASE_CONFIG.isLiveConfigured()) {
       try {
         const { url, anonKey } = window.MB_SUPABASE_CONFIG;
         const settingKey = isHome ? 'home_slider_config' : 'about_slider_config';
-        await fetch(`${url}/rest/v1/settings?key=eq.${settingKey}`, {
+        const sRes = await fetch(`${url}/rest/v1/settings?key=eq.${settingKey}`, {
           method: 'PATCH',
           headers: {
             'apikey': anonKey,
@@ -1738,11 +1944,13 @@ window.MB_ADMIN_SERVICE = (() => {
           },
           body: JSON.stringify({ value: normalized, updated_at: new Date().toISOString() })
         });
+        if (sRes.status === 404) _settingsTableMissing = true;
       } catch (err) {
         console.warn(`[AdminService] Supabase ${sliderId} slider sync error:`, err);
       }
     }
 
+    invalidateCache(`slider_${sliderId}`);
     logAction('SLIDER_CONFIG_UPDATED', 'Content', `${sliderId}-slider`, `Updated ${isHome ? 'Homepage' : 'About'} slider: Mode=${normalized.mode}, ${normalized.posts.length} posts`);
     return normalized;
   }
@@ -1897,6 +2105,7 @@ window.MB_ADMIN_SERVICE = (() => {
     setCollection(STORAGE_KEYS.PAYMENTS, models.seedPaymentSettings);
     setCollection(STORAGE_KEYS.SETTINGS, models.seedStoreSettings);
     setCollection(STORAGE_KEYS.AUDIT_LOGS, models.seedAuditLogs);
+    invalidateCache();
     logAction('FACTORY_RESET', 'System', 'ALL', 'Reset all local administrative mock data to pristine factory seeds');
   }
 
@@ -1910,6 +2119,8 @@ window.MB_ADMIN_SERVICE = (() => {
     deleteProduct,
     quickUpdateStock,
     getCategories,
+    getCategoriesLite,
+    invalidateCache,
     getCategoryById,
     saveCategory,
     deleteCategory,
