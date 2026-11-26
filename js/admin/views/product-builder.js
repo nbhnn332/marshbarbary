@@ -241,6 +241,7 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
             font-weight: 600;
             cursor: pointer;
             transition: all 0.15s;
+            white-space: nowrap;
           }
           .mb-size-pill.active {
             background: #1A1816;
@@ -500,7 +501,7 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
     function renderColorCard(cv, cIdx, mainImgs, totalColors) {
       const activeSizes = cv.sizes.filter(s => s.active);
       const totalColorStock = activeSizes.reduce((sum, s) => sum + (s.stock || 0), 0);
-      const allSizes = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+      const allSizes = (window.MB_PRODUCT_FORM_STATE && window.MB_PRODUCT_FORM_STATE.STANDARD_SIZES) || ['Free Size', 'XS', 'S', 'M', 'L', 'XL', 'XXL'];
 
       return `
         <div class="mb-color-card" data-temp-id="${cv.tempId}">
@@ -595,7 +596,14 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
               <label class="mb-form-label">Available Sizes in this Colour</label>
               <div class="mb-size-btn-group">
                 ${allSizes.map(sz => {
-                  const isChecked = cv.sizes.some(s => s.size.toUpperCase() === sz && s.active);
+                  const norm = s => (s || '').trim().toUpperCase().replace(/\s+/g, '');
+                  const isChecked = cv.sizes.some(s => {
+                    if (!s.active) return false;
+                    if (norm(sz) === 'FREESIZE' || norm(sz) === 'FS') {
+                      return norm(s.size) === 'FREESIZE' || norm(s.size) === 'FS';
+                    }
+                    return norm(s.size) === norm(sz);
+                  });
                   return `
                     <button type="button" class="mb-size-pill ${isChecked ? 'active' : ''} btn-toggle-size" data-temp-id="${cv.tempId}" data-size="${sz}">
                       ${isChecked ? '✓ ' : '+ '}${sz}
@@ -611,7 +619,7 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
                 <table class="mb-table">
                   <thead>
                     <tr>
-                      <th style="width: 80px;">Size</th>
+                      <th style="width: 100px;">Size</th>
                       <th>SKU (Stock Keeping Unit)</th>
                       <th style="width: 140px;">Stock Units</th>
                       <th style="width: 80px; text-align: right;">Action</th>

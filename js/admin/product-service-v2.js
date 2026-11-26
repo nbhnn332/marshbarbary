@@ -169,10 +169,12 @@ window.MB_PRODUCT_PERSISTENCE = (() => {
           matched = liveVariants.find(lv => lv.id === des.variantId);
         }
         if (!matched) {
+          const normSize = s => (s || '').trim().toUpperCase().replace(/\s+/g, '');
+          const isFSize = s => normSize(s) === 'FREESIZE' || normSize(s) === 'FS';
           matched = liveVariants.find(lv => 
             !matchedLiveIds.has(lv.id) &&
             normalizeColor(lv.color) === normalizeColor(des.color) &&
-            lv.size.toUpperCase() === des.size.toUpperCase()
+            ((isFSize(lv.size) && isFSize(des.size)) || normSize(lv.size) === normSize(des.size))
           );
         }
 
@@ -298,6 +300,60 @@ window.MB_PRODUCT_PERSISTENCE = (() => {
         if (!imgInsRes.ok) {
           console.warn('Image insert warning:', await imgInsRes.text());
         }
+      }
+    } else {
+      // Offline / LocalStorage fallback
+      try {
+        const raw = localStorage.getItem('mb_admin_products');
+        const list = raw ? JSON.parse(raw) : [];
+        if (isNew) {
+          targetProductId = 'prod_' + Date.now();
+        }
+        const existingIdx = list.findIndex(p => p.id === targetProductId);
+
+        const variants = [];
+        colorVariants.forEach(cv => {
+          cv.sizes.forEach(s => {
+            if (s.active) {
+              variants.push({
+                id: s.variantId || ('var_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4)),
+                product_id: targetProductId,
+                color: cv.colorName,
+                size: s.size,
+                sku: s.sku,
+                stock_qty: s.stock,
+                stock: s.stock,
+                is_active: true
+              });
+            }
+          });
+        });
+
+        const localRecord = {
+          id: targetProductId,
+          ...productPayload,
+          price: productPayload.sale_price || productPayload.base_price,
+          image: mainGallery[0] || (window.MB_FALLBACK_SVG || ''),
+          gallery: mainGallery,
+          variants: variants,
+          sizes: [...new Set(variants.map(v => v.size))],
+          inStock: variants.some(v => v.stock > 0),
+          colorGalleries: {}
+        };
+        colorVariants.forEach(cv => {
+          if (cv.images && cv.images.length) {
+            localRecord.colorGalleries[cv.colorName] = cv.images;
+          }
+        });
+
+        if (existingIdx > -1) {
+          list[existingIdx] = { ...list[existingIdx], ...localRecord };
+        } else {
+          list.unshift(localRecord);
+        }
+        localStorage.setItem('mb_admin_products', JSON.stringify(list));
+      } catch (e) {
+        console.warn('[ProductServiceV2] LocalStorage mock save warning:', e);
       }
     }
 

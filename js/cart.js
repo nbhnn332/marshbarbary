@@ -479,7 +479,7 @@ window.MB_CART = (() => {
               <div class="cart-item-meta">
                 <span>${item.color}</span>
                 <span class="meta-separator">•</span>
-                <span>Size ${item.size}</span>
+                <span>${item.size === 'Free Size' ? 'Free Size' : `Size ${item.size}`}</span>
               </div>
             </div>
 

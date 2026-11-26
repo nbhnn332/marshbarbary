@@ -3063,7 +3063,7 @@
 .pdp-size-btn {
   min-width: 50px;
   height: 42px;
-  padding: 0 14px;
+  padding: 0 16px;
   border: 1px solid var(--color-border-subtle);
   background-color: #FFFFFF;
   border-radius: var(--radius-xs);
@@ -3076,6 +3076,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  white-space: nowrap;
 }
 
 .pdp-size-btn:hover:not(.disabled) {
