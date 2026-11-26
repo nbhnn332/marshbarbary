@@ -4,7 +4,7 @@
  */
 
 window.MB_PRODUCT_FORM_STATE = (() => {
-  const STANDARD_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+  const STANDARD_SIZES = ['Free Size', 'XS', 'S', 'M', 'L', 'XL', 'XXL'];
 
   // Default clean state
   function createInitialState() {
@@ -89,7 +89,10 @@ window.MB_PRODUCT_FORM_STATE = (() => {
     const cPart = (colorName && colorName !== 'Standard')
       ? colorName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3)
       : 'STD';
-    const sPart = (size || 'M').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cleanSize = (size || '').trim();
+    const norm = cleanSize.toUpperCase().replace(/\s+/g, '');
+    const isFreeSize = norm === 'FREESIZE' || norm === 'FS';
+    const sPart = isFreeSize ? 'FS' : (cleanSize || 'M').toUpperCase().replace(/[^A-Z0-9]/g, '');
     return `MB-${pPart}-${cPart}-${sPart}`;
   }
 
@@ -311,15 +314,24 @@ window.MB_PRODUCT_FORM_STATE = (() => {
     const cv = currentState.colorVariants.find(c => c.tempId === tempId);
     if (!cv) return;
 
-    const existing = cv.sizes.find(s => s.size.toUpperCase() === sizeName.toUpperCase());
+    const norm = s => (s || '').trim().toUpperCase().replace(/\s+/g, '');
+    const isFreeSize = norm(sizeName) === 'FREESIZE' || norm(sizeName) === 'FS';
+    const displaySize = isFreeSize ? 'Free Size' : sizeName.toUpperCase();
+
+    const existing = cv.sizes.find(s => {
+      if (isFreeSize) return norm(s.size) === 'FREESIZE' || norm(s.size) === 'FS';
+      return norm(s.size) === norm(sizeName);
+    });
+
     if (existing) {
       existing.active = isChecked;
+      if (isFreeSize && isChecked) existing.size = 'Free Size';
     } else if (isChecked) {
       const pName = currentState.basicInfo.name || 'GARMENT';
       const catSlug = currentState.basicInfo.categorySlug || 'STYLE';
       cv.sizes.push({
-        size: sizeName.toUpperCase(),
-        sku: generateSku(pName, catSlug, cv.colorName, sizeName),
+        size: displaySize,
+        sku: generateSku(pName, catSlug, cv.colorName, displaySize),
         stock: 5,
         active: true,
         variantId: null
@@ -331,7 +343,14 @@ window.MB_PRODUCT_FORM_STATE = (() => {
   function updateSizeRow(tempId, sizeName, field, value, silent = false) {
     const cv = currentState.colorVariants.find(c => c.tempId === tempId);
     if (!cv) return;
-    const target = cv.sizes.find(s => s.size.toUpperCase() === sizeName.toUpperCase());
+
+    const norm = s => (s || '').trim().toUpperCase().replace(/\s+/g, '');
+    const isFreeSize = norm(sizeName) === 'FREESIZE' || norm(sizeName) === 'FS';
+
+    const target = cv.sizes.find(s => {
+      if (isFreeSize) return norm(s.size) === 'FREESIZE' || norm(s.size) === 'FS';
+      return norm(s.size) === norm(sizeName);
+    });
     if (!target) return;
 
     if (field === 'stock') {
