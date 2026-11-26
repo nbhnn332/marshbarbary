@@ -8,8 +8,9 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS.coupons = {
   title: 'Promotions & Coupons',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
+    const isCurrent = params.isCurrent || (() => true);
 
     container.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
@@ -55,7 +56,9 @@ window.MB_ADMIN_VIEWS.coupons = {
 
     async function loadCoupons() {
       const list = await service.getCoupons();
-      const tbody = document.getElementById('coupons-tbody');
+      if (!isCurrent()) return;
+      const tbody = container.querySelector('#coupons-tbody');
+      if (!tbody) return;
 
       tbody.innerHTML = list.map(c => `
         <tr>

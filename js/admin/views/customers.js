@@ -8,8 +8,9 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS.customers = {
   title: 'Clientele & CRM',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
+    const isCurrent = params.isCurrent || (() => true);
 
     container.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
@@ -92,11 +93,32 @@ window.MB_ADMIN_VIEWS.customers = {
       return { fullAddress, line1, line2, city, state, pin, country };
     }
 
-    async function exportCustomersToCSV() {
-      const search = document.getElementById('cust-search')?.value || '';
-      const segment = document.getElementById('cust-filter-segment')?.value || 'all';
+    let cachedCustomers = [];
+    let searchTimer = null;
 
-      const list = await service.getCustomers({ search, segment });
+    function getFilteredCustomers() {
+      const search = (container.querySelector('#cust-search')?.value || '').trim().toLowerCase();
+      const segment = container.querySelector('#cust-filter-segment')?.value || 'all';
+      let list = cachedCustomers;
+      if (search) {
+        list = list.filter(c =>
+          (c.name || '').toLowerCase().includes(search) ||
+          (c.email || '').toLowerCase().includes(search) ||
+          (c.phone || '').toLowerCase().includes(search) ||
+          (c.city || '').toLowerCase().includes(search)
+        );
+      }
+      if (segment === 'vip') list = list.filter(c => (c.totalSpent || 0) >= 10000);
+      else if (segment === 'repeat') list = list.filter(c => (c.ordersCount || 0) > 1);
+      else if (segment === 'new') list = list.filter(c => (c.ordersCount || 0) <= 1);
+      return list;
+    }
+
+    async function exportCustomersToCSV() {
+      if (!cachedCustomers.length) {
+        cachedCustomers = await service.getCustomers();
+      }
+      const list = getFilteredCustomers();
       if (!list || !list.length) {
         window.MB_ADMIN_SHELL?.showToast('No customer records to export.', 'warning');
         return;
@@ -135,12 +157,11 @@ window.MB_ADMIN_VIEWS.customers = {
       window.MB_ADMIN_SHELL?.showToast(`Downloaded customer data (${list.length} records).`, 'success');
     }
 
-    async function loadCustomers() {
-      const search = document.getElementById('cust-search')?.value || '';
-      const segment = document.getElementById('cust-filter-segment')?.value || 'all';
-
-      const list = await service.getCustomers({ search, segment });
-      const tbody = document.getElementById('customers-tbody');
+    function renderCustomerRows() {
+      if (!isCurrent()) return;
+      const tbody = container.querySelector('#customers-tbody');
+      if (!tbody) return;
+      const list = getFilteredCustomers();
 
       if (!list.length) {
         tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--mb-admin-muted);">No client records found.</td></tr>`;
@@ -182,11 +203,18 @@ window.MB_ADMIN_VIEWS.customers = {
       `).join('');
     }
 
-    document.getElementById('btn-export-customers-csv')?.addEventListener('click', () => exportCustomersToCSV());
-    document.getElementById('cust-search')?.addEventListener('input', () => loadCustomers());
-    document.getElementById('cust-filter-segment')?.addEventListener('change', () => loadCustomers());
+    container.querySelector('#btn-export-customers-csv')?.addEventListener('click', () => exportCustomersToCSV());
+    container.querySelector('#cust-search')?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(renderCustomerRows, 100);
+    });
+    container.querySelector('#cust-filter-segment')?.addEventListener('change', renderCustomerRows);
 
-    await loadCustomers();
+    cachedCustomers = await service.getCustomers();
+    if (!isCurrent()) return () => clearTimeout(searchTimer);
+    renderCustomerRows();
+
+    return () => clearTimeout(searchTimer);
   }
 };
 
@@ -195,8 +223,12 @@ window.MB_ADMIN_VIEWS['customer-detail'] = {
 
   async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
-    const customer = await service.getCustomerById(params.id);
-    const allOrders = await service.getOrders();
+    const isCurrent = params.isCurrent || (() => true);
+    const [customer, allOrders] = await Promise.all([
+      service.getCustomerById(params.id),
+      service.getOrders()
+    ]);
+    if (!isCurrent()) return;
     const customerOrders = allOrders.filter(o => 
       customer && (o.customer.email.toLowerCase() === customer.email.toLowerCase() || o.customer.name.toLowerCase() === customer.name.toLowerCase())
     );

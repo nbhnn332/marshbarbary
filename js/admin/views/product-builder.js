@@ -12,14 +12,13 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
   async render(container, params = {}) {
     const productId = params.id && params.id !== 'new' ? params.id : null;
     const isEditMode = Boolean(productId);
+    const isCurrent = params.isCurrent || (() => true);
 
-    // Fetch categories from service
+    const catFetcher = window.MB_ADMIN_SERVICE?.getCategoriesLite
+      ? () => window.MB_ADMIN_SERVICE.getCategoriesLite()
+      : (window.MB_ADMIN_SERVICE?.getCategories ? () => window.MB_ADMIN_SERVICE.getCategories() : async () => []);
+
     let categories = [];
-    if (window.MB_ADMIN_SERVICE?.getCategories) {
-      categories = await window.MB_ADMIN_SERVICE.getCategories();
-    }
-
-    // Initialize state
     if (isEditMode) {
       container.innerHTML = `
         <div style="display: flex; align-items: center; justify-content: center; min-height: 400px; color: var(--mb-admin-muted);">
@@ -29,9 +28,16 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
           </div>
         </div>
       `;
-      const prodData = await window.MB_PRODUCT_PERSISTENCE.getProductForEdit(productId);
+      const [cats, prodData] = await Promise.all([
+        catFetcher(),
+        window.MB_PRODUCT_PERSISTENCE.getProductForEdit(productId)
+      ]);
+      if (!isCurrent()) return;
+      categories = cats || [];
       window.MB_PRODUCT_FORM_STATE.initProduct(prodData, categories);
     } else {
+      categories = (await catFetcher()) || [];
+      if (!isCurrent()) return;
       window.MB_PRODUCT_FORM_STATE.initProduct(null, categories);
     }
 
@@ -39,6 +45,7 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
     let unsubscribe = null;
 
     function renderModal(state) {
+      if (!isCurrent()) return;
       // Preserve active input focus and cursor position in case of re-render
       const activeEl = document.activeElement;
       const activeId = activeEl?.id;
@@ -60,7 +67,6 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
             position: fixed;
             top: 0; left: 0; right: 0; bottom: 0;
             background: rgba(18, 16, 14, 0.75);
-            backdrop-filter: blur(4px);
             z-index: 9999;
             display: flex;
             align-items: center;
@@ -914,5 +920,12 @@ window.MB_ADMIN_VIEWS['product-edit'] = {
     // Subscribe and perform initial render
     unsubscribe = window.MB_PRODUCT_FORM_STATE.subscribe(renderModal);
     renderModal(window.MB_PRODUCT_FORM_STATE.getState());
+
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
   }
 };

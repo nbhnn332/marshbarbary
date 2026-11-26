@@ -8,8 +8,9 @@ window.MB_ADMIN_VIEWS = window.MB_ADMIN_VIEWS || {};
 window.MB_ADMIN_VIEWS.orders = {
   title: 'Order Management',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
+    const isCurrent = params.isCurrent || (() => true);
 
     // Check query params in hash
     const urlParams = new URLSearchParams(window.location.hash.split('?')[1] || '');
@@ -87,19 +88,34 @@ window.MB_ADMIN_VIEWS.orders = {
       </div>
     `;
 
-    async function loadOrders() {
-      const search = document.getElementById('order-search-input')?.value || '';
-      const paymentStatus = document.getElementById('order-filter-payment')?.value || 'all';
+    let cachedOrders = [];
+    let searchTimer = null;
 
-      const filters = {
-        search,
-        status: activeStatus,
-        paymentStatus
-      };
+    function filterAndRenderOrders() {
+      if (!isCurrent()) return;
+      const tbody = container.querySelector('#orders-table-tbody');
+      const empty = container.querySelector('#orders-empty-state');
+      if (!tbody || !empty) return;
 
-      const orders = await service.getOrders(filters);
-      const tbody = document.getElementById('orders-table-tbody');
-      const empty = document.getElementById('orders-empty-state');
+      const search = (container.querySelector('#order-search-input')?.value || '').trim().toLowerCase();
+      const paymentStatus = container.querySelector('#order-filter-payment')?.value || 'all';
+
+      let orders = cachedOrders;
+      if (activeStatus && activeStatus !== 'all') {
+        orders = orders.filter(o => o.status === activeStatus);
+      }
+      if (paymentStatus && paymentStatus !== 'all') {
+        orders = orders.filter(o => o.paymentStatus === paymentStatus);
+      }
+      if (search) {
+        orders = orders.filter(o =>
+          (o.orderNumber || '').toLowerCase().includes(search) ||
+          (o.customer?.name || '').toLowerCase().includes(search) ||
+          (o.customer?.email || '').toLowerCase().includes(search) ||
+          (o.customer?.phone || '').toLowerCase().includes(search) ||
+          (o.customer?.city || '').toLowerCase().includes(search)
+        );
+      }
 
       if (!orders.length) {
         tbody.innerHTML = '';
@@ -164,19 +180,26 @@ window.MB_ADMIN_VIEWS.orders = {
     }
 
     // Tabs click handler
-    document.querySelectorAll('#order-status-tabs .admin-tab-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        document.querySelectorAll('#order-status-tabs .admin-tab-btn').forEach(b => b.classList.remove('active'));
+    container.querySelectorAll('#order-status-tabs .admin-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        container.querySelectorAll('#order-status-tabs .admin-tab-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         activeStatus = btn.getAttribute('data-status');
-        loadOrders();
+        filterAndRenderOrders();
       });
     });
 
-    // Search and filter listeners
-    document.getElementById('order-search-input')?.addEventListener('input', () => loadOrders());
-    document.getElementById('order-filter-payment')?.addEventListener('change', () => loadOrders());
+    // Search and filter listeners (instant in-memory)
+    container.querySelector('#order-search-input')?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(filterAndRenderOrders, 100);
+    });
+    container.querySelector('#order-filter-payment')?.addEventListener('change', filterAndRenderOrders);
 
-    await loadOrders();
+    cachedOrders = await service.getOrders();
+    if (!isCurrent()) return () => clearTimeout(searchTimer);
+    filterAndRenderOrders();
+
+    return () => clearTimeout(searchTimer);
   }
 };

@@ -10,8 +10,9 @@ const DEFAULT_CAT_IMAGE = window.MB_FALLBACK_SVG || '';
 window.MB_ADMIN_VIEWS.categories = {
   title: 'Categories & Silhouettes',
 
-  async render(container) {
+  async render(container, params = {}) {
     const service = window.MB_ADMIN_SERVICE;
+    const isCurrent = params.isCurrent || (() => true);
 
     container.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
@@ -56,17 +57,19 @@ window.MB_ADMIN_VIEWS.categories = {
       <div id="cat-modal-container"></div>
     `;
 
-    async function loadCategories() {
-      const list = await service.getCategories();
+    async function loadCategories(forceRefresh = false) {
+      const list = await service.getCategories({ forceRefresh });
+      if (!isCurrent()) return;
       // Sort by displayOrder
       list.sort((a, b) => (a.displayOrder || 99) - (b.displayOrder || 99));
 
-      const tbody = document.getElementById('categories-tbody');
+      const tbody = container.querySelector('#categories-tbody');
+      if (!tbody) return;
       tbody.innerHTML = list.map(c => `
         <tr>
           <td style="font-weight: 600; color: var(--mb-admin-muted);">${c.displayOrder || 1}</td>
           <td>
-            <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(c.image || DEFAULT_CAT_IMAGE) : (c.image || DEFAULT_CAT_IMAGE)}" alt="" style="width: 48px; height: 60px; object-fit: cover; border-radius: 2px; border: 1px solid var(--mb-admin-border);" onerror="this.src='${DEFAULT_CAT_IMAGE}';">
+            <img src="${window.MB_IMAGE_SOURCE ? window.MB_IMAGE_SOURCE.resolveDisplayUrl(c.image || DEFAULT_CAT_IMAGE) : (c.image || DEFAULT_CAT_IMAGE)}" alt="" loading="lazy" decoding="async" style="width: 48px; height: 60px; object-fit: cover; border-radius: 2px; border: 1px solid var(--mb-admin-border);" onerror="this.src='${DEFAULT_CAT_IMAGE}';">
           </td>
           <td>
             <div style="font-weight: 500; color: var(--mb-admin-text); font-size: 13px;">${c.name}</div>
@@ -124,7 +127,7 @@ window.MB_ADMIN_VIEWS.categories = {
               try {
                 await service.deleteCategory(id);
                 window.MB_ADMIN_SHELL.showToast(`Category "${name}" deleted`, 'success');
-                await loadCategories();
+                await loadCategories(false);
               } catch (err) {
                 window.MB_ADMIN_SHELL.showToast(err.message || 'Error deleting category', 'error');
               }
